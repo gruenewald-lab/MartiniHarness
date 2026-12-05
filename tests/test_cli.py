@@ -32,6 +32,15 @@ def test_run_exit_code_reflects_failures(campaign_file, monkeypatch, tmp_path):
     assert (tmp_path / "elsewhere" / "row42_in_W" / "awh.gro").exists()
 
 
+def test_status_says_failed_eq_gets_new_coordinates(campaign_file, monkeypatch, capsys):
+    path = str(campaign_file(BASIC_CAMPAIGN))
+    monkeypatch.setattr(cli, "run_campaign", _with_backend(FakeBackend(fail_on={"eq"})))
+    assert cli.main(["run", path]) == 1
+    capsys.readouterr()
+    assert cli.main(["status", path]) == 0
+    assert capsys.readouterr().out.count("next run generates new coordinates") == 2
+
+
 def test_list_molecules(capsys):
     assert cli.main(["list-molecules", str(EXAMPLES / "row42.itp")]) == 0
     assert capsys.readouterr().out.startswith("row42\t")

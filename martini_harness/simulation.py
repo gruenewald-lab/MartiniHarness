@@ -5,6 +5,10 @@ by the stages from the campaign file. Each step has a cache key derived from
 its inputs and the key of the step before it; a step is skipped when the state
 file says it finished with the same key and its outputs still exist. Once one
 step runs, all later steps run too.
+
+A stage with ``regenerate_coords`` that failed in an earlier run with the same
+key is not retried on the same structure: the next run starts again from
+``coords``, so polyply builds a new starting structure.
 """
 
 import dataclasses
@@ -73,6 +77,8 @@ class Step:
     outputs: list[Path]
     action: Callable[[Backend], None]
     key: str = ""
+    # A failure of this step means the next run regenerates the coordinates.
+    regenerate_coords: bool = False
 
 
 @dataclass
@@ -81,6 +87,8 @@ class StepStatus:
     status: str
     error: str | None = None
     reason: str | None = None
+    # The failed step will be retried on newly generated coordinates.
+    regenerates_coords: bool = False
 
 
 @dataclass
@@ -115,6 +123,23 @@ class Simulation:
     def _is_done(self, state: StateFile, step: Step) -> bool:
         return state.is_done(step.name, step.key) and all(path.exists() for path in step.outputs)
 
+    def _failed_needing_new_coords(self, state: StateFile) -> str | None:
+        """The ``regenerate_coords`` step that failed last time with its current key, if any.
+
+        A matching key means every upstream input is unchanged, so retrying on
+        the same structure would most likely fail the same way.
+        """
+        for step in self.steps:
+            entry = state.get(step.name)
+            if (
+                step.regenerate_coords
+                and entry is not None
+                and entry["status"] == FAILED
+                and entry["key"] == step.key
+            ):
+                return step.name
+        return None
+
     def status(self) -> list[StepStatus]:
         """Report the status of every step without running anything."""
         try:
@@ -125,6 +150,7 @@ class Simulation:
             ]
         statuses = []
         blocked = False
+        regenerate_for = self._failed_needing_new_coords(state)
         for step in self.steps:
             entry = state.get(step.name)
             if blocked:
@@ -137,7 +163,13 @@ class Simulation:
                     statuses.append(StepStatus(step.name, STATUS_PENDING))
                 elif entry["status"] == FAILED:
                     statuses.append(
-                        StepStatus(step.name, STATUS_FAILED, entry.get("error"), entry.get("reason"))
+                        StepStatus(
+                            step.name,
+                            STATUS_FAILED,
+                            entry.get("error"),
+                            entry.get("reason"),
+                            regenerates_coords=step.name == regenerate_for,
+                        )
                     )
                 else:
                     statuses.append(StepStatus(step.name, STATUS_STALE))
@@ -170,7 +202,16 @@ class Simulation:
 
         names = [step.name for step in self.steps]
         rerun = force
+        regenerate_for = None if force else self._failed_needing_new_coords(state)
+        if regenerate_for is not None:
+            logger.info(
+                "[%s] %s failed in an earlier run; generating new coordinates",
+                self.name,
+                regenerate_for,
+            )
         for index, step in enumerate(self.steps):
+            if regenerate_for is not None and step.name == COORDINATES_STEP:
+                rerun = True
             if not rerun and self._is_done(state, step):
                 outcome.skipped.append(step.name)
                 continue
@@ -307,7 +348,13 @@ def _stage_step(
         "grompp": grompp_flags,
         "mdrun": mdrun_flags,
     }
-    return Step(stage.name, signature, [tpr_file, workdir / f"{stage.name}.gro"], run_stage)
+    return Step(
+        stage.name,
+        signature,
+        [tpr_file, workdir / f"{stage.name}.gro"],
+        run_stage,
+        regenerate_coords=stage.regenerate_coords,
+    )
 
 
 def build_simulations(

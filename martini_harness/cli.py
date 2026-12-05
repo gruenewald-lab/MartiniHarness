@@ -62,6 +62,8 @@ def print_status(simulations: list[Simulation]) -> None:
         for s in statuses:
             if s.status == STATUS_FAILED and s.error:
                 print(f"{'':<{width}}    {s.name} error: {s.reason or s.error}")
+                if s.regenerates_coords:
+                    print(f"{'':<{width}}    next run generates new coordinates before retrying")
     print(f"\nOutput directory: {simulations[0].spec.workdir.parent}")
 
 

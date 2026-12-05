@@ -74,6 +74,7 @@ stages:
   - name: eq
     mdp: eq.mdp
     maxwarn: 2
+    regenerate_coords: true            # new init.gro if eq failed last time
   - name: awh
     mdp: awh.mdp
     substitute: {TOCOUPLE: "{target}"}
@@ -118,7 +119,7 @@ molecules:
 # shared/solvation_pipeline.yaml
 stages:
   - {name: min, mdp: min.mdp}
-  - {name: eq, mdp: eq.mdp, maxwarn: 2}
+  - {name: eq, mdp: eq.mdp, maxwarn: 2, regenerate_coords: true}
   - {name: awh, mdp: awh.mdp, substitute: {TOCOUPLE: "{target}"}}
 ```
 
@@ -193,6 +194,7 @@ stages in order. Each stage runs `grompp` and `mdrun -deffnm <name>`.
 | `mdp_params` | MDP parameters to set or override, e.g. `{nsteps: 1000}`                |
 | `grompp`     | Extra grompp flags, e.g. `{n: /abs/path/index.ndx}`                     |
 | `mdrun`      | Extra mdrun flags, e.g. `{nt: 8, v: true}`                              |
+| `regenerate_coords` | If the stage failed, the next `run` builds new coordinates first (default false; true for `eq` in the default pipeline) |
 
 String values may use template variables. If `stages` is omitted, the
 default pipeline is `min` → `eq` → `awh`. Use `stage_overrides`
@@ -289,7 +291,11 @@ changing `density` reruns everything from `coords` on.
 
 A failing simulation is skipped and the campaign continues with the next
 one; only Ctrl-C stops the loop. A failed step is recorded in the state file
-(`status` shows the error) and is retried on the next `run`. Problems outside
+(`status` shows the error) and is retried on the next `run`. If the failed
+stage has `regenerate_coords: true` (the default `eq` stage does) and none of
+its inputs changed, retrying on the same structure would most likely fail the
+same way, so the next `run` regenerates `init.gro` with polyply and reruns
+everything from `coords` on. Problems outside
 a step, such as an unreadable state file or a simulation directory that
 cannot be created, also skip only that simulation.
 `run` exits with code 1 if any simulation failed and 2 for configuration

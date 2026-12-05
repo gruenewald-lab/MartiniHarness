@@ -117,11 +117,85 @@ def test_failure_stops_simulation_but_not_campaign(campaign_file, tmp_path):
     assert "grompp failed" in state["steps"]["eq"]["error"]
     assert "awh" not in state["steps"]
 
-    # Resuming after the problem is fixed only reruns the failed stage onwards.
+    # eq has regenerate_coords in the default pipeline, so the retry starts from
+    # a new structure instead of the one eq failed on.
     retry = FakeBackend()
     outcomes = run_campaign(_simulations(path), retry)
     assert all(o.success for o in outcomes)
-    assert outcomes[0].ran == ["eq", "awh"]
+    assert outcomes[0].ran == ["coords", "min", "eq", "awh"]
+
+
+def test_failed_stage_without_regenerate_coords_reruns_from_itself(campaign_file):
+    path = campaign_file(BASIC_CAMPAIGN)
+    run_campaign(_simulations(path), FakeBackend(fail_on={"awh"}))
+
+    statuses = _simulations(path)[0].status()
+    assert statuses[-1].status == "failed" and not statuses[-1].regenerates_coords
+    outcome = run_campaign(_simulations(path), FakeBackend())[0]
+    assert outcome.skipped == ["topology", "coords", "min", "eq"]
+    assert outcome.ran == ["awh"]
+
+
+def test_failed_eq_regenerates_coordinates_on_rerun(campaign_file, tmp_path):
+    path = campaign_file(BASIC_CAMPAIGN)
+    run_campaign(_simulations(path), FakeBackend(fail_on={"eq"}))
+    init = tmp_path / "out" / "row42_in_W" / "init.gro"
+    init.write_text("structure eq failed on\n")
+
+    statuses = _simulations(path)[0].status()
+    assert [s.status for s in statuses] == ["done", "done", "done", "failed", "pending"]
+    assert statuses[3].regenerates_coords
+
+    # eq fails again on the new structure: the next run regenerates once more.
+    retry = FakeBackend(fail_on={"eq"})
+    outcome = run_campaign(_simulations(path), retry)[0]
+    assert outcome.skipped == ["topology"]
+    assert outcome.ran == ["coords", "min"] and outcome.failed == "eq"
+    assert [kind for kind, _ in retry.calls[:1]] == ["coords"]
+    assert init.read_text() == "fake coordinates for row42_in_W\n"
+    assert _simulations(path)[0].status()[3].regenerates_coords
+
+    outcome = run_campaign(_simulations(path), FakeBackend())[0]
+    assert outcome.ran == ["coords", "min", "eq", "awh"]
+    assert not any(s.regenerates_coords for s in _simulations(path)[0].status())
+
+
+def test_failed_eq_with_changed_inputs_keeps_coordinates(campaign_file):
+    """A changed eq (or anything upstream) is retried as usual, on the same structure."""
+    path = campaign_file(BASIC_CAMPAIGN)
+    run_campaign(_simulations(path), FakeBackend(fail_on={"eq"}))
+
+    path = campaign_file(BASIC_CAMPAIGN + """
+    stage_overrides:
+      eq: {mdp_params: {nsteps: 100}}
+    """)
+    assert not _simulations(path)[0].status()[3].regenerates_coords
+    outcome = run_campaign(_simulations(path), FakeBackend())[0]
+    assert outcome.skipped == ["topology", "coords", "min"]
+    assert outcome.ran == ["eq", "awh"]
+
+
+def test_regenerate_coords_can_be_switched_off(campaign_file):
+    path = campaign_file(BASIC_CAMPAIGN)
+    run_campaign(_simulations(path), FakeBackend(fail_on={"eq"}))
+
+    # Not part of the step key: changing it does not invalidate anything.
+    path = campaign_file(BASIC_CAMPAIGN + """
+    stage_overrides:
+      eq: {regenerate_coords: false}
+    """)
+    outcome = run_campaign(_simulations(path), FakeBackend())[0]
+    assert outcome.ran == ["eq", "awh"]
+
+
+def test_force_with_failed_eq_generates_coordinates_once(campaign_file):
+    path = campaign_file(BASIC_CAMPAIGN)
+    run_campaign(_simulations(path), FakeBackend(fail_on={"eq"}))
+
+    retry = FakeBackend()
+    outcome = run_campaign(_simulations(path), retry, force=True)[0]
+    assert outcome.ran == ALL_STEPS
+    assert [kind for kind, _ in retry.calls].count("coords") == 2  # one per simulation
 
 
 def test_rerunning_a_step_invalidates_later_state(campaign_file, tmp_path, fake_backend):

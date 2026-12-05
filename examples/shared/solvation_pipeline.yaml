@@ -13,6 +13,7 @@ stages:
   - name: eq
     mdp: eq.mdp
     maxwarn: 2          # Berendsen thermostat/barostat warnings
+    regenerate_coords: true   # if eq failed, the next run starts from new coordinates
   - name: awh
     mdp: awh.mdp
     substitute:

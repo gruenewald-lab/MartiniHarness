@@ -75,6 +75,14 @@ class StageConfig(_Model):
     )
     grompp: dict[str, Any] = Field(default_factory=dict, description="Extra grompp flags.")
     mdrun: dict[str, Any] = Field(default_factory=dict, description="Extra mdrun flags.")
+    regenerate_coords: bool = Field(
+        default=False,
+        description=(
+            "When this stage failed in an earlier run with the same inputs, the next run "
+            "generates new starting coordinates and reruns everything from `coords` on, "
+            "instead of retrying the stage on the same structure."
+        ),
+    )
 
     @field_validator("name")
     @classmethod
@@ -183,7 +191,7 @@ def default_stages() -> list[StageConfig]:
     """Minimization, equilibration and AWH solvation free energy."""
     return [
         StageConfig(name="min", mdp="min.mdp"),
-        StageConfig(name="eq", mdp="eq.mdp", maxwarn=2),
+        StageConfig(name="eq", mdp="eq.mdp", maxwarn=2, regenerate_coords=True),
         StageConfig(name="awh", mdp="awh.mdp", substitute={"TOCOUPLE": "{target}"}),
     ]
 
